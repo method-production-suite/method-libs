@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for check-crate-ages.py. Standard library only, no network: every request goes
-to a fake urlopen. Run with: python3 scripts/test_check_crate_ages.py"""
+to a fake urlopen. Run with: python3 scripts/test_check_crate_ages.py, or from scripts/
+with python3 -m unittest."""
 
 import datetime as dt
 import email.message
@@ -21,6 +22,7 @@ spec.loader.exec_module(cca)
 NOW = dt.datetime(2026, 10, 19, 12, 0, tzinfo=dt.timezone.utc)
 SHA = "0123456789abcdef0123456789abcdef01234567"
 REPO = "https://github.com/method-production-suite/method-libs"
+OTHER_SHA = "fedcba9876543210fedcba9876543210fedcba98"
 
 
 def ago(days):
@@ -174,10 +176,18 @@ class Cooldown(unittest.TestCase):
         self.assertEqual(bad, ["foo 1.2.2"])
 
     def test_security_exception_passes_under_release(self):
-        exc = {("foo", "1.2.2"): "security"}
+        exc = {("foo", "1.2.2"): ("security", ("RUSTSEC-2026-0001",))}
         bad, *_ = run({crate("foo", "1.2.2")}, {idx_url("foo"): Response(self.INDEX)},
                       exceptions=exc, release=True)
         self.assertEqual(bad, [])
+
+    def test_invalid_security_exception_fails(self):
+        exc = {("foo", "1.2.2"): ("invalid", "RUSTSEC-2026-0001 is listed for bar, not foo")}
+        bad, _, _, out, _ = run({crate("foo", "1.2.2")}, {idx_url("foo"): Response(self.INDEX)},
+                                exceptions=exc)
+        self.assertIn("foo 1.2.2 (security exception: RUSTSEC-2026-0001 is listed for bar, not foo)",
+                      bad)
+        self.assertIn("BAD SECURITY EXCEPTION", out[0])
 
     def test_owner_override_holds_for_its_tag_only(self):
         exc = {("foo", "1.2.2"): ("owner-approved", "v1.0.0")}
@@ -198,14 +208,22 @@ class Cooldown(unittest.TestCase):
             path = pathlib.Path(d) / "crate-age-exceptions.txt"
             path.write_text(
                 "# comment line\n"
-                "rustls 0.23.46   # RUSTSEC-2026-0346 (2026-10-14)\n"
+                "rustls 0.23.46   # RUSTSEC-2026-0346 for rustls (2026-10-14)\n"
+                "ring 0.17.9      # GHSA-c86p-w88r-qvqr for ring\n"
+                "bare 1.0.0       # RUSTSEC-2026-0346 (2026-10-14)\n"
+                "other 1.0.0      # security: RUSTSEC-2026-0346 for rustls\n"
                 "parley 0.12.0    # no older compatible release; 2026-10-23\n"
                 "clipboard-win 5.4.3  # owner-approved override, the owner, 2026-10-27, release v1.0.0\n"
                 "muda 0.21.2      # owner-approved override, the owner, 2026-10-19, no release named\n"
                 "malformed\n"
             )
             self.assertEqual(cca.read_exceptions(path), {
-                ("rustls", "0.23.46"): "security",
+                ("rustls", "0.23.46"): ("security", ("RUSTSEC-2026-0346",)),
+                ("ring", "0.17.9"): ("security", ("GHSA-c86p-w88r-qvqr",)),
+                ("bare", "1.0.0"): ("invalid", 'RUSTSEC-2026-0346 does not name its crate; '
+                                               'write "RUSTSEC-2026-0346 for bare"'),
+                ("other", "1.0.0"): ("invalid", "RUSTSEC-2026-0346 is listed for rustls, not "
+                                                "other: a security exception must name its own crate"),
                 ("parley", "0.12.0"): "age-out",
                 ("clipboard-win", "5.4.3"): ("owner-approved", "v1.0.0"),
                 ("muda", "0.21.2"): "age-out",
@@ -213,14 +231,14 @@ class Cooldown(unittest.TestCase):
         self.assertEqual(cca.read_exceptions(pathlib.Path("/nonexistent/file")), {})
 
     def test_aged_exception_warns(self):
-        exc = {("foo", "1.2.1"): "age-out", ("gone", "1.0.0"): "security"}
+        exc = {("foo", "1.2.1"): "age-out", ("gone", "1.0.0"): ("security", ("RUSTSEC-2026-0001",))}
         bad, _, warnings, *_ = run({crate("foo", "1.2.1")},
                                    {idx_url("foo"): Response(self.INDEX)}, exceptions=exc)
         self.assertEqual(bad, [])
         self.assertEqual(warnings, ["foo 1.2.1 is 14+ days old now", "gone 1.0.0 is not in the lock"])
 
     def test_only_changed_does_not_warn_about_unlocked_entries(self):
-        exc = {("gone", "1.0.0"): "security"}
+        exc = {("gone", "1.0.0"): ("security", ("RUSTSEC-2026-0001",))}
         _, _, warnings, *_ = run({crate("foo", "1.2.1")},
                                  {idx_url("foo"): Response(self.INDEX)},
                                  exceptions=exc, full=False)
@@ -228,32 +246,83 @@ class Cooldown(unittest.TestCase):
 
 
 class GitAllowlist(unittest.TestCase):
-    def test_pinned_and_listed_passes(self):
+    ALLOW = {REPO: {SHA}}
+
+    def test_listed_url_and_rev_passes(self):
         src = f"git+{REPO}?rev={SHA}#{SHA}"
-        bad, *_ = run({("method-core", "0.1.0", src)}, {}, git_allow={REPO})
+        bad, _, _, out, _ = run({("method-core", "0.1.0", src)}, {}, git_allow=self.ALLOW)
         self.assertEqual(bad, [])
+        self.assertIn("allowlisted git commit", out[0])
+
+    def test_unlisted_rev_of_listed_url_fails(self):
+        src = f"git+{REPO}?rev={OTHER_SHA}#{OTHER_SHA}"
+        bad, _, _, out, _ = run({("method-core", "0.1.0", src)}, {}, git_allow=self.ALLOW)
+        self.assertEqual(len(bad), 1)
+        self.assertIn(f"commit {OTHER_SHA} is not in the git allowlist", out[0])
 
     def test_unpinned_fails(self):
         for src in (f"git+{REPO}?tag=v0.1.0#{SHA}", f"git+{REPO}?branch=main#{SHA}",
                     f"git+{REPO}#{SHA}", f"git+{REPO}?rev={SHA[:12]}#{SHA}"):
-            bad, *_ = run({("method-core", "0.1.0", src)}, {}, git_allow={REPO})
+            bad, *_ = run({("method-core", "0.1.0", src)}, {}, git_allow=self.ALLOW)
             self.assertEqual(len(bad), 1, src)
 
-    def test_unlisted_fails(self):
+    def test_unlisted_url_fails(self):
         src = f"git+https://github.com/someone/else?rev={SHA}#{SHA}"
-        bad, *_ = run({("other", "0.1.0", src)}, {}, git_allow={REPO})
+        bad, *_ = run({("other", "0.1.0", src)}, {}, git_allow=self.ALLOW)
         self.assertEqual(len(bad), 1)
 
     def test_other_registry_fails(self):
         bad, *_ = run({("x", "1.0.0", "registry+https://example.invalid/index")}, {},
-                      git_allow={REPO})
+                      git_allow=self.ALLOW)
         self.assertEqual(len(bad), 1)
 
     def test_allow_file(self):
         with tempfile.TemporaryDirectory() as d:
             path = pathlib.Path(d) / "crate-age-git-allow.txt"
-            path.write_text(f"# reviewed repositories\n{REPO}   # shared crates\n\n")
-            self.assertEqual(cca.read_git_allow(path), {REPO})
+            path.write_text(f"# reviewed commits\n{REPO} {SHA}   # shared crates\n"
+                            f"{REPO} {OTHER_SHA}\n\n")
+            self.assertEqual(cca.read_git_allow(path), ({REPO: {SHA, OTHER_SHA}}, []))
+        self.assertEqual(cca.read_git_allow(pathlib.Path("/nonexistent/file")), ({}, []))
+
+    def test_entry_without_rev_is_an_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "crate-age-git-allow.txt"
+            path.write_text(f"{REPO}   # shared crates\n{REPO} {SHA[:12]}\n")
+            allowed, errors = cca.read_git_allow(path)
+        self.assertEqual(allowed, {})
+        self.assertEqual(len(errors), 2)
+        self.assertIn(f"line 1: {REPO} has no commit", errors[0])
+        self.assertIn("add the full 40-character commit the lock pins", errors[0])
+        self.assertIn("line 2: expected", errors[1])
+
+
+class AdvisoryDb(unittest.TestCase):
+    """--advisory-db: a local RustSec database, read from disk only."""
+
+    def db(self, d):
+        root = pathlib.Path(d)
+        for crate_name, adv, aliases in (("foo", "RUSTSEC-2026-0001", ["GHSA-2222-3333-4444"]),
+                                         ("bar", "RUSTSEC-2026-0002", [])):
+            f = root / "crates" / crate_name / f"{adv}.md"
+            f.parent.mkdir(parents=True)
+            f.write_text(f'```toml\n[advisory]\nid = "{adv}"\npackage = "{crate_name}"\n'
+                         f'aliases = {json.dumps(aliases)}\n```\n\n# Title\n')
+        return root
+
+    def test_confirms_matching_advisory(self):
+        with tempfile.TemporaryDirectory() as d:
+            exc = {("foo", "1.0.0"): ("security", ("RUSTSEC-2026-0001",)),
+                   ("foo", "1.0.1"): ("security", ("GHSA-2222-3333-4444",))}
+            self.assertEqual(cca.confirm_advisories(exc, self.db(d)), exc)
+
+    def test_advisory_of_another_crate_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            exc = {("foo", "1.0.0"): ("security", ("RUSTSEC-2026-0002",)),
+                   ("foo", "1.0.1"): ("security", ("RUSTSEC-2026-0999",))}
+            got = cca.confirm_advisories(exc, self.db(d))
+        self.assertEqual(got[("foo", "1.0.0")],
+                         ("invalid", "RUSTSEC-2026-0002: the advisory database files it under bar, not foo"))
+        self.assertEqual(got[("foo", "1.0.1")][0], "invalid")
 
 
 class Retry(unittest.TestCase):
@@ -354,12 +423,12 @@ version = "0.1.0"
 source = "git+{REPO}?rev={SHA}#{SHA}"
 """
 
-    def main(self, *flags, exceptions=""):
+    def main(self, *flags, exceptions="", allow=None):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             (d / "Cargo.lock").write_text(self.LOCK)
             (d / "exc.txt").write_text(exceptions)
-            (d / "allow.txt").write_text(REPO + "\n")
+            (d / "allow.txt").write_text(allow if allow is not None else f"{REPO} {SHA}\n")
             net = FakeNet({idx_url("foo"): Response(
                 index_file(("1.2.1", 30, False), ("1.2.2", 3, False)))})
             buf = io.StringIO()
@@ -373,7 +442,7 @@ source = "git+{REPO}?rev={SHA}#{SHA}"
         code, out = self.main()
         self.assertEqual(code, 1)
         self.assertIn("cargo update -p foo@1.2.2 --precise 1.2.1", out)
-        self.assertIn("pinned git commit, allowlisted repository", out)
+        self.assertIn("allowlisted git commit", out)
 
     def test_age_out_and_release(self):
         exc = "foo 1.2.2   # waits for a dependency; 2026-10-30\n"
@@ -398,8 +467,31 @@ source = "git+{REPO}?rev={SHA}#{SHA}"
         self.assertEqual(self.main("--release", "--tag", "v1.0.0-rc1", exceptions=rc)[0], 0)
 
     def test_security_and_release(self):
-        exc = "foo 1.2.2   # RUSTSEC-2026-0001\n"
+        exc = "foo 1.2.2   # security: RUSTSEC-2026-0001 for foo\n"
         self.assertEqual(self.main("--release", exceptions=exc)[0], 0)
+
+    def test_security_exception_naming_another_crate_fails(self):
+        exc = "foo 1.2.2   # security: RUSTSEC-2026-0001 for bar\n"
+        code, out = self.main(exceptions=exc)
+        self.assertEqual(code, 1)
+        self.assertIn("RUSTSEC-2026-0001 is listed for bar, not foo", out)
+
+    def test_security_exception_without_its_crate_fails(self):
+        code, out = self.main("--release", exceptions="foo 1.2.2   # RUSTSEC-2026-0001\n")
+        self.assertEqual(code, 1)
+        self.assertIn('write "RUSTSEC-2026-0001 for foo"', out)
+
+    def test_git_commit_not_listed_fails(self):
+        exc = "foo 1.2.2   # waits for a dependency; 2026-10-30\n"
+        code, out = self.main(exceptions=exc, allow=f"{REPO} {OTHER_SHA}\n")
+        self.assertEqual(code, 1)
+        self.assertIn(f"commit {SHA} is not in the git allowlist", out)
+
+    def test_git_allow_entry_without_rev_fails_clearly(self):
+        exc = "foo 1.2.2   # waits for a dependency; 2026-10-30\n"
+        code, out = self.main(exceptions=exc, allow=f"{REPO}\n")
+        self.assertEqual(code, 1)
+        self.assertIn(f"::error::allow.txt line 1: {REPO} has no commit", out)
 
 
 if __name__ == "__main__":

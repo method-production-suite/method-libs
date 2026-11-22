@@ -9,6 +9,7 @@
 Usage: python3 scripts/check-crate-ages.py [--days 14] [--lock Cargo.lock]
                                           [--only-changed REF] [--release [--tag vX.Y.Z]]
                                           [--exceptions FILE] [--git-allow FILE]
+                                          [--advisory-db DIR]
 
 Reads each locked crates.io version's publish time ("pubtime") and yanked flag from
 crates.io's sparse index (index.crates.io, the CDN cargo itself reads; one file per crate
@@ -24,14 +25,22 @@ command that moves it back to the newest caret-compatible, unyanked version old 
 A yanked version always fails.
 
 A package from anywhere else (a git repository, another registry) has no publish date
-to check, so it fails too: fail closed. The one exception is a git repository listed in
-scripts/crate-age-git-allow.txt, and only when Cargo.toml pins it with rev = the full
-40-character commit (so the lock reads git+URL?rev=SHA#SHA), because a pinned commit
-cannot change under us and the repository was reviewed when it was added to the list.
+to check, so it fails too: fail closed. The one exception is a git commit listed in
+scripts/crate-age-git-allow.txt, one "URL COMMIT  # reason" per line, and only when
+Cargo.toml pins it with rev = that full 40-character commit (so the lock reads
+git+URL?rev=SHA#SHA). The list pins commits, not repositories: each commit was reviewed
+when its line was added, and a commit not on the list fails even from a listed URL. A line
+with a URL and no commit is an error that fails the run until the commit is added.
 
 scripts/crate-age-exceptions.txt lists exact versions allowed under the cooldown, one
 "NAME VERSION  # reason" per line, of three kinds:
-  - security: the reason names a RUSTSEC id; a young version that fixes an advisory.
+  - security: a young version that fixes an advisory. The reason names the advisory and
+    its crate together, "RUSTSEC-YYYY-NNNN for NAME" (or a GHSA id), and NAME must be the
+    crate on that line: a security exception must name its crate. A line that names an
+    advisory without its crate, or for another crate, is an error that fails the run. With
+    --advisory-db DIR (a local copy of the RustSec advisory database, such as the one
+    cargo-deny keeps under ~/.cargo/advisory-db), the advisory must also be filed under
+    that crate in the database; no network is needed either way.
   - owner-approved: the reason starts "owner-approved override" and names the one release
     it is for, "release vX.Y.Z", with the owner's words and the date.
   - age-out: anything else; a version that cannot be pinned back, with the date it turns
@@ -69,6 +78,12 @@ GIT_ALLOW = HERE / "crate-age-git-allow.txt"
 # whatever Cargo.toml asked for (a branch, a tag), so require the query to be
 # rev=<that same 40-character commit>.
 PINNED = re.compile(r"^git\+(https://[^?#]+)\?rev=([0-9a-f]{40})#\2$")
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
+# An advisory id: RustSec's own, or GitHub's (which RustSec lists among its aliases).
+ADVISORY = r"(?:RUSTSEC-\d{4}-\d{4}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})"
+ADVISORY_ID = re.compile(rf"\b{ADVISORY}\b")
+# "RUSTSEC-2026-0382 for rustls-webpki": the advisory and the crate it concerns.
+ADVISORY_FOR = re.compile(rf"\b({ADVISORY})\s+for\s+([A-Za-z0-9_-]+)")
 
 
 # ---------------------------------------------------------------------------------------
@@ -215,11 +230,27 @@ OWNER_APPROVED = "owner-approved override"
 RELEASE_TAG = re.compile(r"\brelease (v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?![\w.+-])")
 
 
+def security_entry(name, reason):
+    """("security", advisory ids) for a reason naming advisories each "for" this crate, or
+    ("invalid", why) for one naming an advisory without its crate or for another crate."""
+    pairs = ADVISORY_FOR.findall(reason)
+    named = {a for a, _ in pairs}
+    loose = [a for a in ADVISORY_ID.findall(reason) if a not in named]
+    if loose:
+        return ("invalid", f"{loose[0]} does not name its crate; write \"{loose[0]} for {name}\"")
+    for advisory, crate_name in pairs:
+        if crate_name != name:
+            return ("invalid", f"{advisory} is listed for {crate_name}, not {name}: a security "
+                               "exception must name its own crate")
+    return ("security", tuple(a for a, _ in pairs))
+
+
 def read_exceptions(path):
-    """{(name, version): "security", "age-out" or ("owner-approved", "vX.Y.Z")}. A line
-    whose reason names a RUSTSEC advisory is a security entry; one starting "owner-approved
-    override" is the owner's override for the release it names (one naming no release is
-    an age-out entry, which a release refuses); any other is an age-out entry."""
+    """{(name, version): kind}. kind is ("security", advisory ids) for a reason naming an
+    advisory for that crate; ("invalid", why) for one naming an advisory without its crate
+    or for another crate, which fails the run; ("owner-approved", "vX.Y.Z") for one starting
+    "owner-approved override" and naming its release (one naming no release is an age-out
+    entry, which a release refuses); and "age-out" for any other."""
     path = pathlib.Path(path)
     if not path.exists():
         return {}
@@ -230,8 +261,8 @@ def read_exceptions(path):
         if len(words) == 2:
             reason = reason.strip()
             tag = RELEASE_TAG.search(reason)
-            if "RUSTSEC-" in reason:
-                out[(words[0], words[1])] = "security"
+            if ADVISORY_ID.search(reason):
+                out[(words[0], words[1])] = security_entry(words[0], reason)
             elif reason.startswith(OWNER_APPROVED) and tag:
                 out[(words[0], words[1])] = ("owner-approved", tag.group(1))
             else:
@@ -239,18 +270,85 @@ def read_exceptions(path):
     return out
 
 
+def read_advisory(path):
+    """(id, package, aliases) from one RustSec advisory file (TOML in a ```toml fence, or
+    plain TOML), or None if it cannot be read."""
+    text = path.read_text(errors="replace")
+    m = re.search(r"```toml\n(.*?)\n```", text, re.S)
+    try:
+        adv = tomllib.loads(m.group(1) if m else text).get("advisory", {})
+    except tomllib.TOMLDecodeError:
+        return None
+    return adv.get("id"), adv.get("package"), tuple(adv.get("aliases", ()))
+
+
+def advisory_crates(db, advisory):
+    """The crates a local RustSec advisory database files this advisory (or alias) under."""
+    db = pathlib.Path(db)
+    found = set()
+    for f in sorted(db.glob("crates/*/*.md")) + sorted(db.glob("crates/*/*.toml")):
+        if advisory.startswith("RUSTSEC-") and f.stem != advisory:
+            continue
+        adv = read_advisory(f)
+        if adv and (adv[0] == advisory or advisory in adv[2]):
+            found.add(adv[1] or f.parent.name)
+    return found
+
+
+def confirm_advisories(exceptions, db):
+    """The exceptions, with each security entry checked against the advisory database in
+    db: an advisory the database does not file under that crate makes the entry invalid."""
+    out = dict(exceptions)
+    for (name, version), kind in exceptions.items():
+        if not (isinstance(kind, tuple) and kind[0] == "security"):
+            continue
+        for advisory in kind[1]:
+            crates = advisory_crates(db, advisory)
+            if name not in crates:
+                where = (f"files it under {', '.join(sorted(crates))}" if crates
+                         else "does not have it (update the database, or fix the entry)")
+                out[(name, version)] = (
+                    "invalid", f"{advisory}: the advisory database {where}, not {name}")
+                break
+    return out
+
+
 def read_git_allow(path):
-    """The set of repository URLs in the git allowlist."""
+    """({url: {commit, ...}}, errors) from the git allowlist, one "URL COMMIT  # reason" per
+    line. A line with no commit, or one that is not a full 40-character commit, is an error,
+    never a pass for the whole repository."""
     path = pathlib.Path(path)
+    allowed, errors = {}, []
     if not path.exists():
-        return set()
-    return {line.split("#", 1)[0].strip() for line in path.read_text().splitlines()} - {""}
+        return allowed, errors
+    for n, line in enumerate(path.read_text().splitlines(), 1):
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        if len(words) == 1:
+            errors.append(f"{path.name} line {n}: {words[0]} has no commit; the allowlist pins "
+                          "commits, so add the full 40-character commit the lock pins "
+                          "(\"URL COMMIT\")")
+        elif len(words) > 2 or not COMMIT.match(words[1]):
+            errors.append(f"{path.name} line {n}: expected \"URL COMMIT\" with a full "
+                          f"40-character lowercase commit, found {' '.join(words[1:])!r}")
+        else:
+            allowed.setdefault(words[0], set()).add(words[1])
+    return allowed, errors
 
 
-def git_allowed(source, allowed):
-    """True for a git source from an allowlisted repository, pinned to a full commit."""
+def git_status(source, allowed):
+    """None for a git source pinned to a full commit that the allowlist lists for its URL,
+    or why it fails."""
     m = PINNED.match(source)
-    return bool(m) and m.group(1) in allowed
+    if not m:
+        return "no publish date to check"
+    url, rev = m.groups()
+    if url not in allowed:
+        return "no publish date to check, and its repository is not allowlisted"
+    if rev not in allowed[url]:
+        return f"commit {rev} is not in the git allowlist for {url}"
+    return None
 
 
 # ---------------------------------------------------------------------------------------
@@ -291,22 +389,31 @@ def pin_to(index, locked, cutoff):
 # The check.
 
 
-def check(pkgs, registry, *, now, days=14, exceptions=None, git_allow=frozenset(),
+def check(pkgs, registry, *, now, days=14, exceptions=None, git_allow=None,
           release=False, tag=None, full=True, out=print):
     """Check (name, version, source) packages. Returns (problems, pins, warnings): the
     failures, the `cargo update --precise` commands that fix the young ones, and the
     exception lines to remove. full=False (an --only-changed run) sees only some of the
     lock, so it cannot say an exception is no longer locked."""
     exceptions = exceptions or {}
+    git_allow = git_allow or {}
     cutoff = now - dt.timedelta(days=days)
     bad, pins, warnings = [], [], []
 
     for name, version, source in sorted(p for p in pkgs if p[2] != CRATES_IO):
-        if git_allowed(source, git_allow):
-            out(f"{name:40} {version:16}  pinned git commit, allowlisted repository")
+        why = git_status(source, git_allow)
+        if why is None:
+            out(f"{name:40} {version:16}  allowlisted git commit")
             continue
-        out(f"{name:40} {version:16}  NOT FROM CRATES.IO ({source}): no publish date to check")
+        out(f"{name:40} {version:16}  NOT FROM CRATES.IO ({source}): {why}")
         bad.append(f"{name} {version} ({source})")
+
+    # An exception line that names an advisory without its crate, or for another crate,
+    # fails whether or not its crate is young: the list must say what it means.
+    for (name, version), kind in sorted(exceptions.items(), key=lambda e: e[0]):
+        if isinstance(kind, tuple) and kind[0] == "invalid":
+            out(f"{name:40} {version:16}  BAD SECURITY EXCEPTION: {kind[1]}")
+            bad.append(f"{name} {version} (security exception: {kind[1]})")
 
     crates = sorted({(n, v) for n, v, s in pkgs if s == CRATES_IO})
     for name, version in crates:
@@ -315,8 +422,9 @@ def check(pkgs, registry, *, now, days=14, exceptions=None, git_allow=frozenset(
         age = f"{(now - when).days:5} days" if when else "   old enough"
         kind = exceptions.get((name, version))
         flag = ""
-        override = isinstance(kind, tuple)
-        if young and kind == "security":
+        override = isinstance(kind, tuple) and kind[0] == "owner-approved"
+        security = isinstance(kind, tuple) and kind[0] == "security"
+        if young and security:
             flag = "  young, a security exception"
         elif young and override and (not release or (tag is not None and kind[1] == tag)):
             flag = f"  young, the owner's override for {kind[1]}"
@@ -335,7 +443,7 @@ def check(pkgs, registry, *, now, days=14, exceptions=None, git_allow=frozenset(
             else:
                 flag += ", no older compatible version"
             bad.append(f"{name} {version}")
-        elif kind:
+        elif kind and not (isinstance(kind, tuple) and kind[0] == "invalid"):
             warnings.append(f"{name} {version} is {days}+ days old now")
         if yanked:
             flag += "  YANKED"
@@ -363,6 +471,9 @@ def main(argv=None, registry=None, now=None):
                          "override naming it is honoured")
     ap.add_argument("--exceptions", default=str(EXCEPTIONS), metavar="FILE")
     ap.add_argument("--git-allow", default=str(GIT_ALLOW), metavar="FILE")
+    ap.add_argument("--advisory-db", metavar="DIR",
+                    help="a local RustSec advisory database; each security exception's "
+                         "advisory must be filed under its crate there")
     args = ap.parse_args(argv)
 
     with open(args.lock) as f:
@@ -376,17 +487,24 @@ def main(argv=None, registry=None, now=None):
             pkgs -= external_packages(old.stdout)
 
     exceptions = read_exceptions(args.exceptions)
+    if args.advisory_db:
+        exceptions = confirm_advisories(exceptions, args.advisory_db)
+    git_allow, allow_errors = read_git_allow(args.git_allow)
     bad, pins, warnings = check(
         pkgs,
         registry or Registry(),
         now=now or dt.datetime.now(dt.timezone.utc),
         days=args.days,
         exceptions=exceptions,
-        git_allow=read_git_allow(args.git_allow),
+        git_allow=git_allow,
         release=args.release,
         tag=args.tag,
         full=not args.only_changed,
     )
+
+    for e in allow_errors:
+        print(f"::error::{e}")
+    bad += allow_errors
 
     crates = sum(1 for p in pkgs if p[2] == CRATES_IO)
     print(f"\nchecked {crates} crates.io crates; {len(bad)} problem(s)")
@@ -401,7 +519,7 @@ def main(argv=None, registry=None, now=None):
                 print(f"  {pin}")
         print("a young version that cannot move back may be listed in "
               f"{pathlib.Path(args.exceptions).name} with its age-out date "
-              "(or its RUSTSEC id, for a security fix)")
+              "(or, for a security fix, \"RUSTSEC-YYYY-NNNN for NAME\")")
         return 1
     return 0
 

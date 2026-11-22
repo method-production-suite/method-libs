@@ -1,6 +1,7 @@
 # Exact versions allowed under the 14-day cooldown: "NAME VERSION  # reason".
-# A reason naming a RUSTSEC id is a security fix and is honoured at release too.
+# A security fix names its advisory and that advisory's crate together,
+# "RUSTSEC-YYYY-NNNN for NAME", with NAME the crate on the line; it is honoured at release too.
 # A reason starting "owner-approved override" names the one release it is for
 # ("release vX.Y.Z"), with the owner's words and the date; a release honours it for that tag only.
-rustls-webpki 0.103.16  # security: RUSTSEC-2026-0382 (distrusted emSign intermediates)
-webpki-roots 1.0.10  # security: RUSTSEC-2026-0381 (emSign ECC Root CA - G3 removed)
+rustls-webpki 0.103.16  # security: RUSTSEC-2026-0382 for rustls-webpki (distrusted emSign intermediates)
+webpki-roots 1.0.10  # security: RUSTSEC-2026-0381 for webpki-roots (emSign ECC Root CA - G3 removed)
