@@ -959,6 +959,8 @@ mod tests {
 
     /// Root takes its own copy, checks that copy, and only then swaps it
     /// in; a copy that fails is removed before anything moves.
+    // Unix paths: on Windows the folder beside the app is joined with `\`.
+    #[cfg(unix)]
     #[test]
     fn the_administrator_step_checks_its_own_copy_before_the_swap() {
         let bundle = Path::new("/Applications/Method Example.app");
