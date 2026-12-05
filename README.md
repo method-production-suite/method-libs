@@ -1,7 +1,7 @@
 # method-libs
 
 Shared Rust libraries for the Method Production Suite apps (Method Storyteller, Method
-Reader, Method Schedule and Method Budget), in the spirit of ArtCraft's `craft-libs`.
+Reader, Method Schedule, Method Budget and Method Launcher).
 
 ## Crates
 
