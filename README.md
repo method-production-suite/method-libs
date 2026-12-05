@@ -10,6 +10,18 @@ Reader, Method Schedule and Method Budget), in the spirit of ArtCraft's `craft-l
   suite's update behaviour: checks 2 minutes after launch and every 6 hours, with a switch
   to turn checking off. It grew out of Method Reader's `sp-update`, and any app can use
   it, whatever its UI framework.
+- [`method-atomic`](crates/method-atomic/README.md): crash-safe file saves (same-folder
+  staging, fsync, `F_FULLFSYNC` on Apple systems), so a failed save never leaves a document
+  cut short.
+- `method-sniff`: what a file is from its first bytes (format, media type, extension). No
+  dependencies.
+- [`method-csv`](crates/method-csv/README.md): CSV and TSV with encoding and delimiter
+  detection, a bounded record parser, field quoting, and SYLK reading.
+- [`method-ical`](crates/method-ical/README.md): iCalendar (RFC 5545) content lines, values,
+  recurrence rules and time zones, read and written.
+
+These four are copies of general-purpose crates from another open-source project (see
+`NOTICE`); the suite owns and fixes them here.
 
 Planned next: the PDF-to-script crates (model, PDF reading, parsing, Fountain and .fdx
 output) from Method Reader, shared with Method Storyteller's Import PDF and Method
