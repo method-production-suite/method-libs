@@ -1,0 +1,18 @@
+method-libs
+Copyright (c) 2026 Method Production Suite Team and the method-libs contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+Copied crates
+
+method-atomic, method-sniff, method-csv and method-ical are copies of craft-atomic,
+craft-sniff, craft-csv and craft-ical from https://github.com/storytold/craft-libs at
+revision 531f12d23506401fa773b6e31a12e70d646636eb, renamed, with product names taken out
+of their documentation and test names. They are under the MIT License or the Apache
+License, Version 2.0:
+  Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.
+
+craft-ical came to craft-libs from MailCraft's `crates/ical` at revision
+a44a45013d1c6396229c40ab60172d1882b368d5 (https://github.com/UCS-Care-Group/mailcraft),
+under the MIT License or the Apache License, Version 2.0:
+  Copyright (c) Martin Ball and the MailCraft contributors.

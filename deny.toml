@@ -6,7 +6,12 @@
 # listed here with the reason it does not apply.
 # `unsound` says so out loud: by default cargo-deny reports those only for a direct dependency.
 unsound = "all"
-ignore = []
+ignore = [
+    # Unmaintained, not a vulnerability. method-ical keeps chrono, as the crate it came from
+    # does; Method Schedule (its first user) already builds with chrono 0.4.45. Move to jiff
+    # or time if a security advisory ever lands on chrono.
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained; method-ical's date types" },
+]
 
 [licenses]
 # Everything we ship must be compatible with distributing the suite libraries under

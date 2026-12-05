@@ -29,3 +29,6 @@ tar = { version = "0.4.46", default-features = false }
 plist = "1.10.1"
 minisign = "0.7.3"
 tempfile = "3.27.0"
+thiserror = "2"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+proptest = "1"
