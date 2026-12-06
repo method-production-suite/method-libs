@@ -10,11 +10,9 @@ Schedule and Method Reader each had, and answers as they did. Its only dependenc
 
 This crate can't open a file, use the network or start a program, **and none of that is to be
 added**. Which files a client may reach is each app's decision, and the apps' rules differ on
-purpose: one refuses relative paths and the others take them, one refuses to change a file
-through a link and another allows it inside a root. A shared version would need a setting for
-each rule, and one wrong setting would quietly widen what a client can reach. So the path
-checks stay in the apps, beside the tools that use them. `tests/no_access.rs` fails if this
-crate's code names any of it.
+purpose. A shared version would need a setting for each rule, and one wrong setting would
+quietly widen what a client can reach. So the path checks stay in the apps, beside the tools
+that use them. `tests/no_access.rs` fails if this crate's code names any of it.
 
 ## Using it
 
@@ -37,7 +35,3 @@ tool call writes one line: the server's name, the tool's, how it ended and the t
 never anything from a file. If a tool panics the client gets an internal error and the server
 goes on; the program's own panic hook also prints the panic's message to stderr, as for any
 panic, and that message is whatever the code that panicked put in it.
-
-## Not limited
-
-A message is at most 8 MiB, but the number waiting while a slow tool runs isn't capped.
