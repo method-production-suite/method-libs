@@ -23,8 +23,8 @@ Reader, Method Schedule, Method Budget and Method Launcher).
   tables, and the ZIP writer under them. From Method Schedule's and Method Budget's own
   exports. No dependencies.
 
-method-atomic, -sniff, -csv and -ical are copies of general-purpose crates from another open-source project (see
-`NOTICE`); the suite owns and fixes them here.
+method-atomic, -sniff, -csv and -ical are copies of general-purpose crates from another
+open-source project (see `NOTICE`); the suite owns and fixes them here.
 
 Planned next: the PDF-to-script crates (model, PDF reading, parsing, Fountain and .fdx
 output) from Method Reader, shared with Method Storyteller's Import PDF and Method
