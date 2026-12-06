@@ -12,7 +12,7 @@ import pathlib
 import tempfile
 import unittest
 import urllib.error
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("check_crate_ages", HERE / "check-crate-ages.py")
@@ -181,14 +181,6 @@ class Cooldown(unittest.TestCase):
                       exceptions=exc, release=True)
         self.assertEqual(bad, [])
 
-    def test_invalid_security_exception_fails(self):
-        exc = {("foo", "1.2.2"): ("invalid", "RUSTSEC-2026-0001 is listed for bar, not foo")}
-        bad, _, _, out, _ = run({crate("foo", "1.2.2")}, {idx_url("foo"): Response(self.INDEX)},
-                                exceptions=exc)
-        self.assertIn("foo 1.2.2 (security exception: RUSTSEC-2026-0001 is listed for bar, not foo)",
-                      bad)
-        self.assertIn("BAD SECURITY EXCEPTION", out[0])
-
     def test_owner_override_holds_for_its_tag_only(self):
         exc = {("foo", "1.2.2"): ("owner-approved", "v1.0.0")}
         def index():
@@ -203,32 +195,55 @@ class Cooldown(unittest.TestCase):
             self.assertEqual(bad, ["foo 1.2.2"], tag)
             self.assertIn("the owner's override for v1.0.0 only", out[0])
 
-    def test_exception_file_kinds(self):
+    def read(self, text):
         with tempfile.TemporaryDirectory() as d:
             path = pathlib.Path(d) / "crate-age-exceptions.txt"
-            path.write_text(
-                "# comment line\n"
-                "rustls 0.23.46   # RUSTSEC-2026-0346 for rustls (2026-10-14)\n"
-                "ring 0.17.9      # GHSA-c86p-w88r-qvqr for ring\n"
-                "bare 1.0.0       # RUSTSEC-2026-0346 (2026-10-14)\n"
-                "other 1.0.0      # security: RUSTSEC-2026-0346 for rustls\n"
-                "parley 0.12.0    # no older compatible release; 2026-10-23\n"
-                "clipboard-win 5.4.3  # owner-approved override, the owner, 2026-10-27, release v1.0.0\n"
-                "muda 0.21.2      # owner-approved override, the owner, 2026-10-19, no release named\n"
-                "malformed\n"
-            )
-            self.assertEqual(cca.read_exceptions(path), {
-                ("rustls", "0.23.46"): ("security", ("RUSTSEC-2026-0346",)),
-                ("ring", "0.17.9"): ("security", ("GHSA-c86p-w88r-qvqr",)),
-                ("bare", "1.0.0"): ("invalid", 'RUSTSEC-2026-0346 does not name its crate; '
-                                               'write "RUSTSEC-2026-0346 for bare"'),
-                ("other", "1.0.0"): ("invalid", "RUSTSEC-2026-0346 is listed for rustls, not "
-                                                "other: a security exception must name its own crate"),
-                ("parley", "0.12.0"): "age-out",
-                ("clipboard-win", "5.4.3"): ("owner-approved", "v1.0.0"),
-                ("muda", "0.21.2"): "age-out",
-            })
-        self.assertEqual(cca.read_exceptions(pathlib.Path("/nonexistent/file")), {})
+            path.write_text(text)
+            return cca.read_exceptions(path)
+
+    def test_exception_file_kinds(self):
+        found, errors = self.read(
+            "# comment line\n\n"
+            "rustls 0.23.46   # RUSTSEC-2026-0346 for rustls to 0349 (2026-10-14)\n"
+            "ring 0.17.9      # ages-out 2026-10-23, GHSA-c86p-w88r-qvqr for ring\n"
+            "parley 0.12.0    # ages-out 2026-10-23: no older compatible release\n"
+            "clipboard-win 5.4.3  # owner-approved override, the owner, 2026-10-27, release v1.0.0\n"
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(found, {
+            ("rustls", "0.23.46"): ("security", ("RUSTSEC-2026-0346",)),
+            ("ring", "0.17.9"): ("security", ("GHSA-c86p-w88r-qvqr",)),
+            ("parley", "0.12.0"): "age-out",
+            ("clipboard-win", "5.4.3"): ("owner-approved", "v1.0.0"),
+        })
+        self.assertEqual(cca.read_exceptions(pathlib.Path("/nonexistent/file")), ({}, []))
+
+    def test_a_line_that_does_not_say_its_kind_is_an_error(self):
+        for line, why in (
+            ("foo 1.2.3   # RUSTSEC-2026-0346 (2026-10-14)", "does not name its crate"),
+            ("foo 1.2.3   # RUSTSEC-2026-0346 for rustls", "is listed for rustls, not foo"),
+            ("foo 1.2.3   # RUSTSEC-2026-0346 for foo, RUSTSEC-2026-0347", "does not name its crate"),
+            ("foo 1.2.3   # a security fix, trust me", "needs a kind"),
+            ("foo 1.2.3", "needs a kind"),
+            ("foo 1.2.3   # ages-out soon", "needs a kind"),
+            ("foo 1.2.3   # waits; ages-out 2026-10-30", "needs a kind"),
+            ("foo 1.2.3   # RUSTSEC-2026-03460 for foo", "needs a kind"),
+            ("foo 1.2.3   # GHSA-m665-v7pm-7grjzz for foo", "needs a kind"),
+            ("foo 1.2.3   # GHSA-1234-5678-abcd for foo", "needs a kind"),
+            ("foo 1.2.3   # owner-approved override, the owner, 2026-10-27", "names no"),
+            ("foo 1.2.3   # owner-approved override, the owner, release v1.0.0.1", "names no"),
+            ("foo 1.2.3 extra   # ages-out 2026-10-30", "not \"NAME VERSION"),
+            ("foo", "not \"NAME VERSION"),
+        ):
+            found, errors = self.read(line + "\n")
+            self.assertEqual(found, {}, line)
+            self.assertEqual(len(errors), 1, line)
+            self.assertIn(why, errors[0], line)
+
+    def test_a_version_listed_twice_is_an_error(self):
+        _, errors = self.read("foo 1.2.3 # ages-out 2026-10-30\nfoo 1.2.3 # RUSTSEC-2026-0001 for foo\n")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("line 2: foo 1.2.3 is listed twice", errors[0])
 
     def test_aged_exception_warns(self):
         exc = {("foo", "1.2.1"): "age-out", ("gone", "1.0.0"): ("security", ("RUSTSEC-2026-0001",))}
@@ -313,16 +328,16 @@ class AdvisoryDb(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             exc = {("foo", "1.0.0"): ("security", ("RUSTSEC-2026-0001",)),
                    ("foo", "1.0.1"): ("security", ("GHSA-2222-3333-4444",))}
-            self.assertEqual(cca.confirm_advisories(exc, self.db(d)), exc)
+            self.assertEqual(cca.confirm_advisories(exc, self.db(d)), [])
 
     def test_advisory_of_another_crate_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             exc = {("foo", "1.0.0"): ("security", ("RUSTSEC-2026-0002",)),
                    ("foo", "1.0.1"): ("security", ("RUSTSEC-2026-0999",))}
             got = cca.confirm_advisories(exc, self.db(d))
-        self.assertEqual(got[("foo", "1.0.0")],
-                         ("invalid", "RUSTSEC-2026-0002: the advisory database files it under bar, not foo"))
-        self.assertEqual(got[("foo", "1.0.1")][0], "invalid")
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[0], "foo 1.0.0: RUSTSEC-2026-0002: the advisory database files it under bar")
+        self.assertIn("does not have it", got[1])
 
 
 class Retry(unittest.TestCase):
@@ -445,7 +460,7 @@ source = "git+{REPO}?rev={SHA}#{SHA}"
         self.assertIn("allowlisted git commit", out)
 
     def test_age_out_and_release(self):
-        exc = "foo 1.2.2   # waits for a dependency; 2026-10-30\n"
+        exc = "foo 1.2.2   # ages-out 2026-10-30: waits for a dependency\n"
         self.assertEqual(self.main(exceptions=exc)[0], 0)
         self.assertEqual(self.main("--release", exceptions=exc)[0], 1)
 
@@ -481,14 +496,35 @@ source = "git+{REPO}?rev={SHA}#{SHA}"
         self.assertEqual(code, 1)
         self.assertIn('write "RUSTSEC-2026-0001 for foo"', out)
 
+    def test_a_bad_line_fails_whether_or_not_its_crate_is_locked(self):
+        exc = "foo 1.2.2   # ages-out 2026-10-30\nelsewhere 1.0.0   # trust me\n"
+        for flags in ((), ("--release",), ("--only-changed", "no-such-ref")):
+            code, out = self.main(*flags, exceptions=exc)
+            self.assertEqual(code, 1, flags)
+            self.assertIn("::error::exc.txt line 2: elsewhere 1.0.0: every exception needs a kind", out)
+
+    def test_print_exceptions(self):
+        exc = ("foo 1.2.2   # ages-out 2026-10-30\nsec 1.0.0   # RUSTSEC-2026-0001 for sec\n"
+               "own 1.0.0   # owner-approved override, the owner, release v1.0.0\n")
+        for flags, want in (((), "foo 1.2.2\nown 1.0.0\nsec 1.0.0\n"),
+                            (("--release",), "sec 1.0.0\n"),
+                            (("--release", "--tag", "v1.0.1"), "sec 1.0.0\n"),
+                            (("--release", "--tag", "v1.0.0"), "own 1.0.0\nsec 1.0.0\n")):
+            self.assertEqual(self.main("--print-exceptions", *flags, exceptions=exc), (0, want))
+        self.assertEqual(self.main("--print-exceptions", exceptions="foo 1.2.2\n")[0], 1)
+
+    def test_release_checks_the_whole_lock(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.main("--release", "--only-changed", "HEAD")
+
     def test_git_commit_not_listed_fails(self):
-        exc = "foo 1.2.2   # waits for a dependency; 2026-10-30\n"
+        exc = "foo 1.2.2   # ages-out 2026-10-30: waits for a dependency\n"
         code, out = self.main(exceptions=exc, allow=f"{REPO} {OTHER_SHA}\n")
         self.assertEqual(code, 1)
         self.assertIn(f"commit {SHA} is not in the git allowlist", out)
 
     def test_git_allow_entry_without_rev_fails_clearly(self):
-        exc = "foo 1.2.2   # waits for a dependency; 2026-10-30\n"
+        exc = "foo 1.2.2   # ages-out 2026-10-30: waits for a dependency\n"
         code, out = self.main(exceptions=exc, allow=f"{REPO}\n")
         self.assertEqual(code, 1)
         self.assertIn(f"::error::allow.txt line 1: {REPO} has no commit", out)
