@@ -19,9 +19,12 @@ Reader, Method Schedule, Method Budget and Method Launcher).
   detection, a bounded record parser, field quoting, and SYLK reading.
 - [`method-ical`](crates/method-ical/README.md): iCalendar (RFC 5545) content lines, values,
   recurrence rules and time zones, read and written.
+- [`method-sheet`](crates/method-sheet/README.md): Excel workbooks (.xlsx) written from plain
+  tables, and the ZIP writer under them. From Method Schedule's and Method Budget's own
+  exports. No dependencies.
 
-These four are copies of general-purpose crates from another open-source project (see
-`NOTICE`); the suite owns and fixes them here.
+method-atomic, -sniff, -csv and -ical are copies of general-purpose crates from another
+open-source project (see `NOTICE`); the suite owns and fixes them here.
 
 Planned next: the PDF-to-script crates (model, PDF reading, parsing, Fountain and .fdx
 output) from Method Reader, shared with Method Storyteller's Import PDF and Method
