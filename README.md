@@ -44,17 +44,28 @@ Schedule.
 opening comment says what it checks and how the two lists beside it are written. Each app
 keeps the same file, byte for byte, at `scripts/check-crate-ages.py`, with its own
 `crate-age-exceptions.txt` and `crate-age-git-allow.txt`, and its `cooldown` job compares the
-copy with this repository's at a pinned commit before running it:
+copy with this repository's at a pinned commit on `main` before running it:
 
 ```yaml
 - name: The crate-age script is method-libs' own
   env:
     METHOD_LIBS: <full commit on method-libs' main>
+    GH_TOKEN: ${{ github.token }}
   run: |
     set -euo pipefail
-    curl -fsSL --retry 5 "https://raw.githubusercontent.com/method-production-suite/method-libs/$METHOD_LIBS/scripts/check-crate-ages.py" | cmp - scripts/check-crate-ages.py
+    libs=method-production-suite/method-libs
+    # On main: GitHub also serves a fork's commits under this repository's name.
+    status="$(gh api "repos/$libs/compare/$METHOD_LIBS...main" --jq .status)"
+    case "$status" in ahead | identical) ;; *) echo "::error::$METHOD_LIBS is not on method-libs' main"; exit 1 ;; esac
+    curl -fsSL --retry 5 "https://raw.githubusercontent.com/$libs/$METHOD_LIBS/scripts/check-crate-ages.py" | cmp - scripts/check-crate-ages.py
+- name: Check crate ages
+  run: python3 -I scripts/check-crate-ages.py
 ```
 
-To take a newer one, copy the file and move that commit in the same pull request. A reviewer
-checks that the commit is on this repository's `main`: GitHub also serves a fork's commits at
-that address. A release runs the check with `--release` over every lock file.
+Always run it with `python3 -I`. Without that, Python looks for modules beside the script
+first, so a file such as `scripts/tomllib.py` would run in the standard one's place and could
+end the check before it starts, with the comparison still passing.
+
+To take a newer one, copy the file and move that commit in the same pull request. Every job
+that can reach a signing key, rehearsals included, runs the check with `--release` over every
+lock file it builds, before the key is in reach.
