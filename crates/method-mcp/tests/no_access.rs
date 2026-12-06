@@ -9,7 +9,8 @@ const SOURCES: [(&str, &str); 5] = [
     ("tool.rs", include_str!("../src/tool.rs")),
 ];
 
-/// What code reaches files, the network, other programs, the environment or stdout by.
+/// What code reaches files, the network, other programs, the environment or stdout by, and
+/// the stderr macros, which panic when stderr is closed (`stdio::log` doesn't).
 /// `use std::{` is here so that nothing is imported in a way this list can't see.
 const BANNED: [&str; 14] = [
     "std::fs",
@@ -28,10 +29,9 @@ const BANNED: [&str; 14] = [
     "print!(",
 ];
 
-/// The banned words in `line`, comments and stderr macros aside.
+/// The banned words in `line`, comments aside.
 fn banned(line: &str) -> Vec<&'static str> {
     let code = line.split("//").next().unwrap_or_default();
-    let code = code.replace("eprintln!(", "").replace("eprint!(", "");
     BANNED.into_iter().filter(|b| code.contains(b)).collect()
 }
 
@@ -57,5 +57,6 @@ fn nothing_here_reaches_files_the_network_or_programs() {
     ] {
         assert!(!banned(bad).is_empty(), "{bad}");
     }
-    assert!(banned("eprintln!(\"x\"); // std::fs").is_empty());
+    assert!(!banned("eprintln!(\"x\");").is_empty());
+    assert!(banned("log(\"x\"); // std::fs").is_empty());
 }

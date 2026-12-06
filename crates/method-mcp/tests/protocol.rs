@@ -457,6 +457,29 @@ fn bad_messages_get_json_rpc_errors() {
     assert_eq!(r.as_array().unwrap().len(), 2);
 }
 
+/// A batch has a limit; one past it is refused whole, with a single error, and nothing in it
+/// runs.
+#[test]
+fn a_batch_is_bounded() {
+    let config = Config::default();
+    let mut s = legacy(&config, "2025-03-26");
+    let batch = |n: usize| Value::Array(vec![add_request(1); n]);
+    let r = s.handle(batch(limits::MAX_BATCH)).unwrap();
+    assert_eq!(r.as_array().unwrap().len(), 100);
+    assert_eq!(config.notes.borrow().len(), 100);
+    let r = s.handle(batch(limits::MAX_BATCH + 1)).unwrap();
+    assert_eq!(
+        r,
+        json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid Request: a batch holds at most 100 messages"}})
+    );
+    assert_eq!(config.notes.borrow().len(), 100);
+    // Whatever it holds.
+    let r = s.handle(Value::Array(vec![json!(0); 101])).unwrap();
+    assert_eq!(code(&r), -32600);
+    // The server goes on.
+    assert_eq!(rpc(&mut s, "ping", json!({}))["result"], json!({}));
+}
+
 #[test]
 fn resources_and_prompts_are_there_only_with_a_catalog() {
     let methods = [
@@ -781,4 +804,67 @@ fn arguments_read_as_their_types() {
     assert_eq!((a.list("l").len(), a.list("no").len()), (4, 0));
     assert_eq!(a.strings("l"), ["a"]);
     assert_eq!(a.u32s("l"), [1, 2]);
+}
+
+/// The far side of [`a_closed_stderr_stops_nothing`]: a server on this process's own stdin,
+/// stdout and stderr. It does nothing in an ordinary run.
+#[test]
+fn served_with_stderr_closed() {
+    if std::env::var_os("METHOD_MCP_SERVE").is_none() {
+        return;
+    }
+    let source = spawn_reader("method-example", std::io::stdin());
+    run(server(&Config::default()), source, &mut std::io::stdout()).unwrap();
+}
+
+/// A log line that can't be written is dropped: every request is still answered, so a client
+/// never repeats a change that was already made.
+#[test]
+fn a_closed_stderr_stops_nothing() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "served_with_stderr_closed", "--nocapture"])
+        .env("METHOD_MCP_SERVE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Nothing reads its stderr from here on: a write to it fails.
+    drop(child.stderr.take());
+    let mut stdin = child.stdin.take().unwrap();
+    for m in [
+        initialize(),
+        json!({"jsonrpc": "2.0", "method": "notifications/whatever"}),
+        add_request(2),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "engine", "arguments": {"number": "x"}}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "boom"}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "count"}}),
+    ] {
+        // Written to a server that has died, this fails; the answers below say so.
+        let _ = writeln!(stdin, "{m}");
+    }
+    drop(stdin);
+    let mut text = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "{text}");
+    // Among the test runner's own lines (the first answer may share one).
+    let out: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(&l[l.find('{')?..]).ok())
+        .collect();
+    let ids: Vec<&Value> = out.iter().map(|r| &r["id"]).collect();
+    assert_eq!(
+        ids,
+        [&json!(1), &json!(2), &json!(3), &json!(4), &json!(5)],
+        "{text}"
+    );
+    // The change was made once.
+    assert_eq!(out[4]["result"]["structuredContent"], json!({"count": 1}));
 }

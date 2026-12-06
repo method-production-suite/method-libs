@@ -20,7 +20,9 @@ use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
+use crate::limits::MAX_BATCH;
 use crate::schema;
+use crate::stdio::log;
 use crate::tool::{Args, Refusal, Tool, ToolOut};
 
 /// The modern revision this server speaks.
@@ -266,6 +268,13 @@ impl<C, E: Into<Refusal>> Server<C, E> {
                 Value::Null,
                 &RpcError::new(INVALID_REQUEST, "Invalid Request: an empty batch"),
             )),
+            Value::Array(items) if items.len() > MAX_BATCH => Some(error_response(
+                Value::Null,
+                &RpcError::new(
+                    INVALID_REQUEST,
+                    format!("Invalid Request: a batch holds at most {MAX_BATCH} messages"),
+                ),
+            )),
             Value::Array(items) => {
                 let out: Vec<Value> = items
                     .into_iter()
@@ -348,7 +357,10 @@ impl<C, E: Into<Refusal>> Server<C, E> {
         if method != "notifications/initialized" && method != "notifications/cancelled" {
             // The client's own text: shown quoted, with control characters escaped, cut short.
             let shown: String = method.chars().take(60).collect();
-            eprintln!("{} mcp: ignored notification {shown:?}", self.identity.name);
+            log(&format!(
+                "{} mcp: ignored notification {shown:?}",
+                self.identity.name
+            ));
         }
     }
 
@@ -504,10 +516,12 @@ impl<C, E: Into<Refusal>> Server<C, E> {
                     Ok(outcome) => outcome,
                     Err(_) => {
                         let ms = started.elapsed().as_millis();
-                        eprintln!(
-                            "{}",
-                            call_log_line(self.identity.name, name, Called::Panicked, ms)
-                        );
+                        log(&call_log_line(
+                            self.identity.name,
+                            name,
+                            Called::Panicked,
+                            ms,
+                        ));
                         return Err(RpcError::new(
                             INTERNAL_ERROR,
                             format!("Internal error in {name}"),
@@ -520,10 +534,8 @@ impl<C, E: Into<Refusal>> Server<C, E> {
             Ok(_) => Called::Ok,
             Err(e) => Called::Refused(e.kind),
         };
-        eprintln!(
-            "{}",
-            call_log_line(self.identity.name, name, how, started.elapsed().as_millis())
-        );
+        let ms = started.elapsed().as_millis();
+        log(&call_log_line(self.identity.name, name, how, ms));
         Ok(tool_result(outcome, era.structured()))
     }
 }

@@ -78,6 +78,8 @@ pub use tool::{Args, Refusal, Tool, ToolOut};
 pub mod limits {
     /// Longest protocol message (one line of stdin), in bytes.
     pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+    /// Most messages in one batch; a longer one is refused whole.
+    pub const MAX_BATCH: usize = 100;
     /// Longest free text ([`crate::schema::text`]), in characters.
     pub const MAX_TEXT: usize = 10_000;
     /// Longest name or code ([`crate::schema::name`]), in characters.
