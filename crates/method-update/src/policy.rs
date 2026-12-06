@@ -7,7 +7,8 @@
 //!   a small JSON file the app names, written atomically ([`Settings`]);
 //! - whether What's New is due after an update ([`whats_new_due`]);
 //! - the state machine a window draws: idle, checking, downloading, ready,
-//!   installing, failed ([`Machine`]). An automatic check that fails says
+//!   installing, failed, and, where updates are not installed (Windows and
+//!   Linux), available ([`Machine`], [`Updater::announcing`]). An automatic check that fails says
 //!   nothing; a check the person asked for always answers;
 //! - [`Updater`], which ties these to the network and the bundle swap, and
 //!   refuses an offer lower than the highest one it ever accepted
@@ -29,7 +30,7 @@ use crate::config::AppConfig;
 use crate::highwater::HighWater;
 use crate::install::{Admin, InstallError, Installed, Writability, install_app};
 use crate::target::Installer;
-use crate::transport::{Update, check, download};
+use crate::transport::{Update, check, download, newer_version};
 
 /// The first automatic check, after the app starts.
 pub const FIRST_CHECK: Duration = Duration::from_secs(2 * 60);
@@ -165,6 +166,12 @@ pub enum Phase {
     /// its disk image): nothing is fetched until it is moved. The window
     /// can say [`crate::Messages::read_only`].
     ReadOnly,
+    /// A newer version is out, and this copy only says so
+    /// ([`Updater::announcing`]): the window shows it quietly, with a link
+    /// to [`Updater::download_page`].
+    Available {
+        version: String,
+    },
     /// A check (or its download) the person asked for didn't work. An
     /// automatic one never comes here: it goes back to idle, silently.
     Failed {
@@ -213,7 +220,7 @@ impl Default for Machine {
 impl Machine {
     pub fn start_check(&mut self, manual: bool) -> Start {
         match &mut self.phase {
-            Phase::Idle | Phase::Failed { .. } | Phase::ReadOnly => {
+            Phase::Idle | Phase::Failed { .. } | Phase::ReadOnly | Phase::Available { .. } => {
                 self.phase = Phase::Checking { manual };
                 Start::Check
             }
@@ -273,6 +280,24 @@ impl Machine {
         }
     }
 
+    /// A check by a copy that only says what is out finished.
+    fn announced(&mut self, found: Result<Option<String>, String>) -> Option<Said> {
+        let Phase::Checking { manual } = self.phase else {
+            return None;
+        };
+        match found {
+            Ok(Some(version)) => {
+                self.phase = Phase::Available { version };
+                None
+            }
+            Ok(None) => {
+                self.phase = Phase::Idle;
+                manual.then_some(Said::Current)
+            }
+            Err(message) => self.fail(manual, message),
+        }
+    }
+
     /// The probe before the check found a read-only place: nothing is
     /// fetched. Said to a person who asked; shown as a phase either way.
     pub fn read_only(&mut self) -> Option<Said> {
@@ -327,6 +352,7 @@ impl Machine {
             Phase::Installing { version } => ("installing", Some(version.clone()), false, None),
             Phase::Failed { message } => ("failed", None, true, Some(message.clone())),
             Phase::ReadOnly => ("read-only", None, false, None),
+            Phase::Available { version } => ("available", Some(version.clone()), false, None),
         };
         Status {
             phase,
@@ -343,8 +369,8 @@ impl Machine {
 /// What the window is told; serializable, so a Tauri app can emit it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
-    /// "idle", "checking", "downloading", "ready", "installing", "failed"
-    /// or "read-only".
+    /// "idle", "checking", "downloading", "ready", "installing", "failed",
+    /// "read-only" or "available".
     pub phase: &'static str,
     /// The update's version, once one was found.
     pub version: Option<String>,
@@ -385,6 +411,10 @@ pub struct Updater {
     location: Option<LocationProbe>,
     /// The highest version a check offered and its download verified.
     high_water: Mutex<HighWater>,
+    /// This copy only says what is out, and links here.
+    page: Option<&'static str>,
+    /// The version last found out, which a later failed check doesn't hide.
+    out: Mutex<Option<String>>,
 }
 
 type LocationProbe = Box<dyn Fn() -> Writability + Send + Sync>;
@@ -439,7 +469,33 @@ impl Updater {
                     .map(|f| HighWater::at(HighWater::beside(f)))
                     .unwrap_or_default(),
             ),
+            page: None,
+            out: Mutex::new(None),
         }
+    }
+
+    /// On Windows and Linux, where this crate installs nothing: the copy
+    /// says when a newer version is out (the "available" phase), on the same
+    /// schedule and switch, and the window links to `page`, the app's own
+    /// download page, built in. Nothing is downloaded or run
+    /// ([`crate::transport::newer_version`]). On a Mac this changes nothing,
+    /// and a page that isn't https is ignored.
+    pub fn announcing(self, page: &'static str) -> Self {
+        if crate::target::TargetSet::current(None).is_ok() {
+            return self;
+        }
+        self.announcing_anywhere(page)
+    }
+
+    fn announcing_anywhere(mut self, page: &'static str) -> Self {
+        self.page = page.starts_with("https://").then_some(page);
+        self
+    }
+
+    /// Where "available" links: the app's own page, never anything read
+    /// from the network. `None` on a copy that installs its own updates.
+    pub fn download_page(&self) -> Option<&'static str> {
+        self.page
     }
 
     /// The automatic-checks switch to start from when nothing is stored
@@ -529,6 +585,14 @@ impl Updater {
         if status.phase == "read-only" {
             status.message = Some(self.app.messages.read_only.clone());
         }
+        // A quiet look doesn't hide what the last one found.
+        if status.phase == "checking"
+            && !status.manual
+            && let Some(version) = lock(&self.out).clone()
+        {
+            status.phase = "available";
+            status.version = Some(version);
+        }
         status
     }
 
@@ -545,6 +609,14 @@ impl Updater {
     pub fn check_now(&self, manual: bool) -> Option<Said> {
         let config = self.app.transport(Some(Installer::App));
         let current = self.version.clone();
+        if self.page.is_some() {
+            return self.announce_with(manual, || match &current {
+                Some(v) => newer_version(&config, v)
+                    .map(|found| found.map(|v| v.to_string()))
+                    .map_err(|e| e.to_string()),
+                None => Err("the running version is not semver".into()),
+            });
+        }
         self.check_with(
             manual,
             || match &current {
@@ -569,21 +641,63 @@ impl Updater {
         said
     }
 
-    fn run_check(
+    /// A check by a copy that only says what is out, with the network
+    /// supplied: the version that is newer, if one is.
+    fn announce_with(
         &self,
         manual: bool,
-        check: impl FnOnce() -> Result<Option<Update>, String>,
-        download: impl FnOnce(&Update) -> Result<Vec<u8>, String>,
+        newer: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Option<Said> {
-        if let Some(reason) = &self.unavailable {
-            return manual
+        if let Some(said) = self.refuse(manual) {
+            return said;
+        }
+        if lock(&self.machine).start_check(manual) != Start::Check {
+            return None;
+        }
+        let found = newer();
+        if let Ok(found) = &found {
+            *lock(&self.out) = found.clone();
+        }
+        let said = lock(&self.machine).announced(found);
+        self.show_what_is_out();
+        self.persist(&lock(&self.settings));
+        said
+    }
+
+    /// Idle, but a newer version is known to be out: say that instead.
+    fn show_what_is_out(&self) {
+        let mut machine = lock(&self.machine);
+        if machine.phase == Phase::Idle
+            && let Some(version) = lock(&self.out).clone()
+        {
+            machine.phase = Phase::Available { version };
+        }
+    }
+
+    /// A build that can't update itself: `Some`, with the answer for a
+    /// person who asked.
+    fn refuse(&self, manual: bool) -> Option<Option<Said>> {
+        let reason = self.unavailable.as_ref()?;
+        Some(
+            manual
                 .then(|| {
                     let mut m = lock(&self.machine);
                     m.phase = Phase::Checking { manual: true };
                     m.checked(Err(format!("This copy can't update itself: {reason}.")))
                         .1
                 })
-                .flatten();
+                .flatten(),
+        )
+    }
+
+    fn run_check(
+        &self,
+        manual: bool,
+        check: impl FnOnce() -> Result<Option<Update>, String>,
+        download: impl FnOnce(&Update) -> Result<Vec<u8>, String>,
+    ) -> Option<Said> {
+        if let Some(said) = self.refuse(manual) {
+            return said;
         }
         if lock(&self.machine).start_check(manual) != Start::Check {
             return None;
@@ -636,6 +750,7 @@ impl Updater {
     /// The person has seen a failure: back to idle.
     pub fn dismiss(&self) {
         lock(&self.machine).dismiss();
+        self.show_what_is_out();
     }
 
     /// The update downloaded and verified, waiting for a restart.
@@ -808,6 +923,74 @@ mod tests {
         );
         assert_eq!(whats_new_due(Some("v0.9.0"), "1.0.0"), (true, None));
         assert_eq!(whats_new_due(Some("0.9.0"), "dev"), (false, None));
+    }
+
+    const PAGE: &str = "https://methodexample.com/";
+
+    fn announcer(settings: Option<PathBuf>) -> Updater {
+        Updater::new(app(&key()), "1.0.0", settings, Instant::now()).announcing_anywhere(PAGE)
+    }
+
+    #[test]
+    fn only_a_copy_that_installs_nothing_announces() {
+        let u = Updater::new(app(&key()), "1.0.0", None, Instant::now()).announcing(PAGE);
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(u.download_page().is_none(), mac);
+        let u = Updater::new(app(&key()), "1.0.0", None, Instant::now());
+        assert_eq!(u.download_page(), None, "only when asked for");
+        let plain = u.announcing_anywhere("http://methodexample.com/");
+        assert_eq!(plain.download_page(), None, "https only");
+    }
+
+    #[test]
+    fn a_newer_version_is_announced_and_stays_announced() {
+        let u = announcer(None);
+        assert_eq!(u.announce_with(false, || Ok(Some("1.1.0".into()))), None);
+        let st = u.status(None);
+        assert_eq!(
+            (st.phase, st.version.as_deref()),
+            ("available", Some("1.1.0"))
+        );
+        assert_eq!(u.download_page(), Some(PAGE));
+        assert!(u.ready().is_none(), "nothing was downloaded");
+        assert!(matches!(
+            u.install_ready(Path::new("/x"), &|_, _| unreachable!()),
+            Err(InstallError::NothingReady)
+        ));
+        // A quiet look under way, or one that fails, doesn't take it away.
+        u.announce_with(false, || {
+            assert_eq!(u.status(None).phase, "available");
+            Err("offline".into())
+        });
+        assert_eq!(u.status(None).phase, "available");
+        // Nor does a failure the person asked about, once they've seen it.
+        assert_eq!(
+            u.announce_with(true, || Err("offline".into())),
+            Some(Said::Failed)
+        );
+        assert_eq!(u.status(None).phase, "failed");
+        u.dismiss();
+        assert_eq!(u.status(None).phase, "available");
+        // A release that was pulled does.
+        assert_eq!(u.announce_with(true, || Ok(None)), Some(Said::Current));
+        assert_eq!(u.status(None).phase, "idle");
+    }
+
+    #[test]
+    fn announcing_keeps_the_schedule_and_the_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("updates.json");
+        let u = announcer(Some(file.clone()));
+        let t0 = Instant::now();
+        assert!(!u.due(t0));
+        assert!(u.due(t0 + FIRST_CHECK));
+        assert_eq!(
+            u.announce_with(false, || Err("offline".into())),
+            None,
+            "quiet"
+        );
+        u.set_automatic(false).unwrap();
+        assert!(!announcer(Some(file)).due(t0 + FIRST_CHECK + CHECK_EVERY));
     }
 
     #[test]

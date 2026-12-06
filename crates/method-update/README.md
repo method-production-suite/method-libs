@@ -65,6 +65,13 @@ suite's update behaviour built in.
   release can only be replaced by a higher version: publishing an older one as latest is
   refused by every copy that already downloaded the pulled one.
 
+- **Windows and Linux** (`Updater::announcing`): nothing is installed there, so the same
+  check, on the same schedule and switch, only says a newer version is out: the phase
+  `available`, with its version, and a link to the app's own download page
+  (`Updater::download_page`, a constant in the app). It reads nothing from `latest.json` but
+  `version`, which isn't signed, so it can do no more than show that link. An app that runs
+  its own checks (Method Reader) calls `transport::newer_version`.
+
 No UI framework, no async runtime, no threads of its own: the app's timer or thread
 drives it. The updater never reads or checks the bundle identifier.
 
