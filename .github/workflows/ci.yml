@@ -60,7 +60,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Test the crate-age script
-        run: python3 scripts/test_check_crate_ages.py
+        run: python3 -I scripts/test_check_crate_ages.py
       - name: Check crate ages
         env:
           EVENT: ${{ github.event_name }}
@@ -75,9 +75,9 @@ jobs:
             base=""
           fi
           if [ -n "$base" ]; then
-            python3 scripts/check-crate-ages.py --lock Cargo.lock --only-changed "$base"
+            python3 -I scripts/check-crate-ages.py --lock Cargo.lock --only-changed "$base"
           else
-            python3 scripts/check-crate-ages.py --lock Cargo.lock
+            python3 -I scripts/check-crate-ages.py --lock Cargo.lock
           fi
   deny:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -96,7 +96,7 @@ jobs:
       - name: Temporary advisory ignores not expired
         # deny.toml's `# ignore-expires:` date; fails once it has passed while
         # the ignores it covers are still listed.
-        run: python3 scripts/check-ignore-expiry.py
+        run: python3 -I scripts/check-ignore-expiry.py
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         if: steps.crates.outputs.any == 'true'
         with:
