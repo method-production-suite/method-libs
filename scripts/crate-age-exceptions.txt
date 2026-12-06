@@ -1,6 +1,9 @@
-# Exact versions allowed under the 14-day cooldown: "NAME VERSION  # reason".
-# A reason naming a RUSTSEC id is a security fix and is honoured at release too.
-# A reason starting "owner-approved override" names the one release it is for
-# ("release vX.Y.Z"), with the owner's words and the date; a release honours it for that tag only.
-rustls-webpki 0.103.16  # security: RUSTSEC-2026-0382 (distrusted emSign intermediates)
-webpki-roots 1.0.10  # security: RUSTSEC-2026-0381 (emSign ECC Root CA - G3 removed)
+# Exact versions allowed under the 14-day cooldown, read by scripts/check-crate-ages.py. One
+# "NAME VERSION  # reason" per line, and the reason says its kind (anything else fails the run):
+# - a security fix names its advisory and its own crate, "RUSTSEC-YYYY-NNNN for NAME" (or a
+#   GHSA id while RustSec has none); a release may ship it;
+# - a version that cannot be pinned back starts "ages-out YYYY-MM-DD", the day it turns 14
+#   days old; no release ships it before then;
+# - the owner's override starts "owner-approved override", then who approved it and when, and
+#   names its one release, "release vX.Y.Z"; only that tag may ship it.
+# Remove a line once the version is 14 days old.

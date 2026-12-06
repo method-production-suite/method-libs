@@ -37,3 +37,24 @@ Schedule.
 - `deny.toml` (advisories, licenses, sources) and a 14-day minimum age for every new
   crate from crates.io (`scripts/check-crate-ages.py`) run in CI.
 - MIT OR Apache-2.0. No GPL code: Method Reader's AZW3 writer stays in that app.
+
+## The crate-age check
+
+`scripts/check-crate-ages.py` is the suite's one copy of the 14-day crate-age check; its
+opening comment says what it checks and how the two lists beside it are written. Each app
+keeps the same file, byte for byte, at `scripts/check-crate-ages.py`, with its own
+`crate-age-exceptions.txt` and `crate-age-git-allow.txt`, and its `cooldown` job compares the
+copy with this repository's at a pinned commit before running it:
+
+```yaml
+- name: The crate-age script is method-libs' own
+  env:
+    METHOD_LIBS: <full commit on method-libs' main>
+  run: |
+    set -euo pipefail
+    curl -fsSL --retry 5 "https://raw.githubusercontent.com/method-production-suite/method-libs/$METHOD_LIBS/scripts/check-crate-ages.py" | cmp - scripts/check-crate-ages.py
+```
+
+To take a newer one, copy the file and move that commit in the same pull request. A reviewer
+checks that the commit is on this repository's `main`: GitHub also serves a fork's commits at
+that address. A release runs the check with `--release` over every lock file.
