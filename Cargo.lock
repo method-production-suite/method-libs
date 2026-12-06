@@ -387,6 +387,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "method-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "method-sheet"
 version = "0.1.0"
 

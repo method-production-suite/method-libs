@@ -1,0 +1,16 @@
+[package]
+name = "method-mcp"
+description = "A small Model Context Protocol server over stdio: the messages, the tool calls and the input schemas. No file, network or process access; the tools are the app's."
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# No features: an app that keeps its keys in order (`preserve_order`) turns that on itself.
+serde_json.workspace = true

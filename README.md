@@ -22,6 +22,9 @@ Reader, Method Schedule, Method Budget and Method Launcher).
 - [`method-sheet`](crates/method-sheet/README.md): Excel workbooks (.xlsx) written from plain
   tables, and the ZIP writer under them. From Method Schedule's and Method Budget's own
   exports. No dependencies.
+- [`method-mcp`](crates/method-mcp/README.md): a small Model Context Protocol server over
+  stdio, for the apps' own tools. From Method Budget, Method Schedule and Method Reader. It
+  has no file access, and none is to be added.
 
 method-atomic, -sniff, -csv and -ical are copies of general-purpose crates from another
 open-source project (see `NOTICE`); the suite owns and fixes them here.
