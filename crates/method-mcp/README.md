@@ -26,12 +26,14 @@ whole example.
   `From` each way.
 - **Resources and prompts** are plain functions and must be fixed text: their lists, and
   every resource, are marked as cacheable by anyone for an hour.
+- **A tool that panics** leaves the app's shared value as it was at that moment, and the server
+  goes on with it. Tools work on a copy, and put it in place once nothing more can fail.
 - **Read-only** hides every tool marked `mutating`, and refuses a call to one.
 
 ## Logs
 
 The protocol goes out on the writer given to `run` and nowhere else. Logs go to stderr. Each
 tool call writes one line: the server's name, the tool's, how it ended and the time taken,
-never anything from a file. If a tool panics the client gets an internal error and the server
+never anything from a file. A line that can't be written is dropped. If a tool panics the client gets an internal error and the server
 goes on; the program's own panic hook also prints the panic's message to stderr, as for any
 panic, and that message is whatever the code that panicked put in it.

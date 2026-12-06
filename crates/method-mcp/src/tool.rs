@@ -70,6 +70,9 @@ pub struct Tool<C, E = Refusal> {
     /// Its input schema, made with [`crate::schema`]. Every call's arguments are checked
     /// against it before the tool runs.
     pub schema: fn() -> Value,
+    /// Does the work. If it panics the client gets an internal error and the server goes on
+    /// with the same `C`, as the panic left it. So a tool must not leave `C` half changed:
+    /// work on a copy, and put it in place once nothing more can fail.
     pub run: fn(&mut C, &Args) -> Result<ToolOut, E>,
 }
 

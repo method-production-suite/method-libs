@@ -11,6 +11,13 @@ use crate::limits;
 use crate::server::{PARSE_ERROR, RpcError, Server, error_response};
 use crate::tool::Refusal;
 
+/// Writes a line to stderr, or drops it if that fails. Not `eprintln!`, which panics when
+/// stderr is closed: a log line must never cost a client its answer.
+pub(crate) fn log(line: &str) {
+    // One write, so lines from two threads don't mix.
+    let _ = std::io::stderr().write_all(format!("{line}\n").as_bytes());
+}
+
 /// One line of input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
@@ -131,7 +138,7 @@ pub fn spawn_reader(
                     }
                 }
                 Err(e) => {
-                    eprintln!("{server} mcp: stdin: {e}");
+                    log(&format!("{server} mcp: stdin: {e}"));
                     break;
                 }
             }
