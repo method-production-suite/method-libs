@@ -365,6 +365,59 @@ pub fn check(config: &Config, current: &Version) -> Result<Option<Update>, Updat
     }))
 }
 
+/// No `latest.json` is anywhere near this.
+const MAX_MANIFEST_BYTES: u64 = 1 << 20;
+
+/// How long [`newer_version`] waits for its one small file.
+const NOTICE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether a release newer than `current` is out, for a copy that only says
+/// so (Windows and Linux, [`crate::Updater::announcing`]). Nothing is
+/// downloaded but the manifest, and nothing in it is read but `version`.
+/// That version isn't signed, so it is only a hint: it comes back as bare
+/// numbers (`1.2.3`), a pre-release never counts, and it decides nothing
+/// but whether the app shows a link of its own.
+pub fn newer_version(config: &Config, current: &Version) -> Result<Option<Version>, UpdateError> {
+    let endpoint = config
+        .endpoints
+        .first()
+        .ok_or(UpdateError::EmptyEndpoints)?;
+    if !config.allow_insecure && !endpoint.to_ascii_lowercase().starts_with("https://") {
+        return Err(UpdateError::Insecure);
+    }
+    let config = Config {
+        timeout: Some(NOTICE_TIMEOUT),
+        ..config.clone()
+    };
+    let mut res = config.get(&config.agent(), endpoint, "application/json")?;
+    let status = res.status().as_u16();
+    if status == 204 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(UpdateError::ReleaseNotFound);
+    }
+    let text = res
+        .body_mut()
+        .with_config()
+        .limit(MAX_MANIFEST_BYTES)
+        .read_to_string()
+        .map_err(|e| UpdateError::Network(e.to_string()))?;
+    newer_in_manifest(&text, current).map_err(UpdateError::Manifest)
+}
+
+/// [`newer_version`]'s reading of the manifest.
+fn newer_in_manifest(text: &str, current: &Version) -> Result<Option<Version>, String> {
+    #[derive(serde::Deserialize)]
+    struct Only {
+        version: String,
+    }
+    let only: Only = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let found = crate::manifest::parse_version(&only.version)?;
+    let bare = Version::new(found.major, found.minor, found.patch);
+    Ok((found.pre.is_empty() && bare > *current).then_some(bare))
+}
+
 /// The download: the bytes, reported as they arrive
 /// (`on_chunk(chunk_len, content_length)`), then `on_finish`, then
 /// verified. Nothing unverified is ever returned. A download URL on a host
@@ -428,6 +481,36 @@ pub fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_reads_the_version_and_nothing_else() {
+        let current = Version::new(0, 9, 0);
+        let newer = |text: &str| newer_in_manifest(text, &current);
+        // Everything else may be missing, hostile or the wrong shape.
+        let odd = r#"{"version":"v0.10.0+<b>hi</b>","platforms":7,"url":"https://evil.example/x","pub_date":"soon"}"#;
+        assert!(newer(odd).is_err(), "not semver");
+        let odd = r#"{"version":"v0.10.0+evil.build","platforms":7,"url":"https://evil.example/x","pub_date":"soon"}"#;
+        assert_eq!(newer(odd).unwrap().unwrap().to_string(), "0.10.0");
+        for same_or_older in ["0.9.0", "0.8.9", "0.9.0+later"] {
+            assert_eq!(
+                newer(&format!(r#"{{"version":"{same_or_older}"}}"#)),
+                Ok(None)
+            );
+        }
+        assert_eq!(
+            newer(r#"{"version":"0.10.0-rc.1"}"#),
+            Ok(None),
+            "never a pre-release"
+        );
+        for bad in ["", "[]", "{}", r#"{"version":10}"#, r#"{"version":"soon"}"#] {
+            assert!(newer(bad).is_err(), "{bad}");
+        }
+        // A pre-release copy hears about its release.
+        assert_eq!(
+            newer_in_manifest(r#"{"version":"1.0.0"}"#, &"1.0.0-rc.1".parse().unwrap()),
+            Ok(Some(Version::new(1, 0, 0)))
+        );
+    }
 
     fn config() -> Config {
         crate::AppConfig::new(

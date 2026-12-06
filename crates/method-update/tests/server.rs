@@ -500,3 +500,38 @@ fn the_policy_updater_runs_the_whole_update_against_the_server() {
     assert_eq!(installed.bundle, w.renamed());
     assert_eq!(w.exe_names(), [EXE]);
 }
+
+#[test]
+fn a_notice_asks_for_the_manifest_and_nothing_else() {
+    use method_update::transport::newer_version;
+    let manifest = "/latest/download/latest.json";
+    let current = Version::new(1, 1, 1);
+    let seen = |w: &World| w.server.seen.lock().unwrap().len();
+
+    // A release with nothing for this system, pointing somewhere else.
+    let w = world();
+    let text = r#"{"version":"1.3.0","platforms":{"darwin-aarch64":{"url":"https://evil.example/x","signature":"s"}}}"#;
+    w.server.route(manifest, Answer::json(text));
+    let c = config(&w.server, &w.key);
+    let found = newer_version(&c, &current).unwrap();
+    assert_eq!(found, Some(Version::new(1, 3, 0)));
+    assert_eq!(newer_version(&c, &Version::new(1, 3, 0)).unwrap(), None);
+    assert_eq!(seen(&w), 2, "one request each");
+
+    // Another host is never asked.
+    w.server.route(
+        manifest,
+        Answer::redirect(&w.server.other_host_url("/elsewhere/latest.json")),
+    );
+    let err = newer_version(&c, &current).unwrap_err();
+    assert!(matches!(err, UpdateError::Host(_)), "{err}");
+    assert_eq!(seen(&w), 3);
+
+    // No manifest, or one far too big to be one, says nothing.
+    w.server.route(manifest, Answer::status(404));
+    assert!(newer_version(&c, &current).is_err());
+    let padding = " ".repeat(2 << 20);
+    let huge = format!(r#"{{"version":"1.3.0"{padding}}}"#);
+    w.server.route(manifest, Answer::json(&huge));
+    assert!(newer_version(&c, &current).is_err());
+}
