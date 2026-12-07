@@ -7,3 +7,4 @@
 # - the owner's override starts "owner-approved override", then who approved it and when, and
 #   names its one release, "release vX.Y.Z"; only that tag may ship it.
 # Remove a line once the version is 14 days old.
+serde_json 1.0.157   # RUSTSEC-2026-0649 for serde_json, RUSTSEC-2026-0650 for serde_json: RawValue skips validation and the depth limit; 14 days old on 2026-12-21, remove this line then
