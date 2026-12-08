@@ -127,12 +127,12 @@ done <<< "$executables"
 shown="$(codesign -dv "$app" 2>&1)"
 grep -Fxq "Identifier=$bundle_id" <<< "$shown" || die "the app is not signed as $bundle_id"
 
-# notarytool can exit 0 for a file Apple turned down, so its answer is read.
+# notarytool can exit 0 for a file Apple turned down, so its answer is read, whatever it exits.
 notarize() {
-  local answer status
-  answer="$(xcrun notarytool submit "$1" --key "$work/AuthKey.p8" --key-id "$AC_API_KEY_ID" --issuer "$AC_API_ISSUER_ID" --wait --output-format json)" || die "notarizing $(basename "$1") failed"
-  status="$(plutil -extract status raw -o - - <<< "$answer")" || die "notarytool's answer has no status"
-  [ "$status" = Accepted ] || die "Apple's notary says $status for $(basename "$1"), not Accepted"
+  local answer code=0
+  answer="$(xcrun notarytool submit "$1" --key "$work/AuthKey.p8" --key-id "$AC_API_KEY_ID" --issuer "$AC_API_ISSUER_ID" --wait --output-format json)" || code=$?
+  expected notarized <<< "$answer" || die "$(basename "$1") was not notarized"
+  [ "$code" = 0 ] || die "notarytool failed for $(basename "$1")"
 }
 # Fetching the ticket can fail seconds after the file was accepted: four tries.
 staple() {

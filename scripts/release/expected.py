@@ -12,6 +12,7 @@ list in memory, and nothing is written unless all of it matches.
     expected.py incoming (--tar T --sha256 H)... --out D    unpack what sign-update signs
     expected.py release --tar T --sha256 H --out D  unpack the finished release folder
     expected.py archive FILE [--stapled]        the update archive holds the signed app only
+    expected.py notarized                       notarytool's JSON, on stdin, says Accepted
     expected.py sums FOLDER                     write FOLDER/SHA256SUMS
     expected.py pack TAR FOLDER                 pack FOLDER's files, print the tar's SHA-256
 """
@@ -209,7 +210,7 @@ def pack(out, folder):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="do", required=True)
-    for do in ("version", "public-key"):
+    for do in ("version", "public-key", "notarized"):
         sub.add_parser(do)
     sub.add_parser("value").add_argument("key")
     for do in ("app", "incoming", "release"):
@@ -251,6 +252,13 @@ def main():
     elif a.do == "archive":
         want = [*e["files"], SEAL, *([TICKET] if a.stapled else [])]
         same("the update archive", read_tar(a.file), [f"{e['app']}/{f}" for f in want])
+    elif a.do == "notarized":
+        answer = json.load(sys.stdin)
+        status, ident = answer.get("status"), str(answer.get("id"))
+        if status != "Accepted":
+            if not re.fullmatch(r"[0-9A-Fa-f-]{36}", ident):
+                ident = "unknown"
+            raise Refused(f"Apple's notary says {status}, not Accepted (submission {ident})")
     elif a.do == "sums":
         folder = Path(a.folder)
         names = sorted(p.name for p in folder.iterdir())

@@ -485,6 +485,46 @@ fn a_key_the_app_does_not_trust_is_refused() {
 }
 
 #[test]
+fn a_file_apple_rejects_is_refused_by_its_submission_id() {
+    use std::io::Write;
+    let repo = Repo::new();
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let answered = |answer: &str| {
+        let mut child = Command::new("/usr/bin/python3")
+            .arg("-I")
+            .arg(repo.path("scripts/release/expected.py"))
+            .arg("notarized")
+            .env_remove("GITHUB_REF")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Ends its input too.
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(answer.as_bytes()).unwrap();
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    };
+    let says = |status: &str| format!(r#"{{"id":"{id}","status":"{status}","message":"hidden"}}"#);
+    ok(&answered(&says("Accepted")));
+    for status in ["Invalid", "Rejected", "In Progress"] {
+        let out = answered(&says(status));
+        refused(
+            &repo,
+            &out,
+            &format!("says {status}, not Accepted (submission {id})"),
+        );
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("hidden"));
+    }
+    let odd = answered(r#"{"id":"x y","status":"Invalid"}"#);
+    refused(&repo, &odd, "(submission unknown)");
+    for nothing in ["", "{}", "[]"] {
+        assert!(!answered(nothing).status.success());
+    }
+}
+
+#[test]
 fn values_and_notes_must_be_complete() {
     let repo = Repo::new();
     let (mac, other) = (repo.fake_mac_tar(), repo.other_tar());
