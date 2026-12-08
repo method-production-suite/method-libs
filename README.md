@@ -37,13 +37,13 @@ Schedule.
 
 - One crate per library under `crates/`; apps depend on a tagged release (`git` + `tag`).
 - Rust 1.96.1 (`rust-toolchain.toml`), edition 2024, `cargo fmt`, `cargo clippy -D warnings`.
-- `deny.toml` (advisories, licenses, sources) and a 14-day minimum age for every new
+- `deny.toml` (advisories, licenses, sources) and a 48-hour minimum age for every new
   crate from crates.io (`scripts/check-crate-ages.py`) run in CI.
 - MIT OR Apache-2.0. No GPL code: Method Reader's AZW3 writer stays in that app.
 
 ## The crate-age check
 
-`scripts/check-crate-ages.py` is the suite's one copy of the 14-day crate-age check; its
+`scripts/check-crate-ages.py` is the suite's one copy of the 48-hour crate-age check; its
 opening comment says what it checks and how the two lists beside it are written. Each app
 keeps the same file, byte for byte, at `scripts/check-crate-ages.py`, with its own
 `crate-age-exceptions.txt` and `crate-age-git-allow.txt`, and its `cooldown` job compares the

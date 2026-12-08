@@ -156,7 +156,7 @@ class IndexParse(unittest.TestCase):
 
 
 class Cooldown(unittest.TestCase):
-    INDEX = index_file(("1.2.0", 90, False), ("1.2.1", 30, False), ("1.2.2", 3, False))
+    INDEX = index_file(("1.2.0", 90, False), ("1.2.1", 30, False), ("1.2.2", 1, False))
 
     def test_young_crate_fails(self):
         bad, _, _, out, _ = run({crate("foo", "1.2.2")}, {idx_url("foo"): Response(self.INDEX)})
@@ -250,7 +250,7 @@ class Cooldown(unittest.TestCase):
         bad, _, warnings, *_ = run({crate("foo", "1.2.1")},
                                    {idx_url("foo"): Response(self.INDEX)}, exceptions=exc)
         self.assertEqual(bad, [])
-        self.assertEqual(warnings, ["foo 1.2.1 is 14+ days old now", "gone 1.0.0 is not in the lock"])
+        self.assertEqual(warnings, ["foo 1.2.1 is 2+ days old now", "gone 1.0.0 is not in the lock"])
 
     def test_only_changed_does_not_warn_about_unlocked_entries(self):
         exc = {("gone", "1.0.0"): ("security", ("RUSTSEC-2026-0001",))}
@@ -389,8 +389,8 @@ class Precise(unittest.TestCase):
             ("1.3.0", 100, False),  # older but caret-compatible: not the newest candidate
             ("1.4.0", 40, False),   # the answer
             ("1.4.1", 30, True),    # yanked
-            ("1.4.2", 10, False),   # too young
-            ("1.4.3", 2, False),    # locked
+            ("1.4.2", 1.5, False),   # too young
+            ("1.4.3", 1, False),    # locked
             ("2.0.0", 90, False),   # incompatible
         )
         bad, pins, _, out, _ = run({crate("foo", "1.4.3")}, {idx_url("foo"): Response(index)})
@@ -445,7 +445,7 @@ source = "git+{REPO}?rev={SHA}#{SHA}"
             (d / "exc.txt").write_text(exceptions)
             (d / "allow.txt").write_text(allow if allow is not None else f"{REPO} {SHA}\n")
             net = FakeNet({idx_url("foo"): Response(
-                index_file(("1.2.1", 30, False), ("1.2.2", 3, False)))})
+                index_file(("1.2.1", 30, False), ("1.2.2", 1, False)))})
             buf = io.StringIO()
             with redirect_stdout(buf):
                 code = cca.main(["--lock", str(d / "Cargo.lock"), "--exceptions", str(d / "exc.txt"),

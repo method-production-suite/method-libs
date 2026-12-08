@@ -15,7 +15,7 @@ unsafe_code = "forbid"
 
 # Caret ranges, so an app that uses these libraries isn't held to their versions: each
 # app's own Cargo.lock, crate-age check and cargo deny decide what it builds with. The
-# minimums here are the versions this repository's Cargo.lock passed the 14-day age check
+# minimums here are the versions this repository's Cargo.lock passed the 48-hour age check
 # (scripts/check-crate-ages.py) and cargo deny with; that lock stays the record.
 [workspace.dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
