@@ -72,3 +72,50 @@ end the check before it starts, with the comparison still passing.
 To take a newer one, copy the file and move that commit in the same pull request. Every job
 that can reach a signing key, rehearsals included, runs the check with `--release` over every
 lock file it builds, before the key is in reach.
+
+## The release scripts
+
+`scripts/release/` signs an app's release in jobs of their own: one job compiles and holds no
+key, and the jobs that hold a key compile nothing and run nothing the first one made. Each app
+keeps the same files, byte for byte, at `scripts/release/`, with its own `values.json` beside
+them.
+
+| File | Runs in | Does |
+|---|---|---|
+| `sign-mac.sh` | a Mac job with the Apple secrets | signs, notarizes and staples the app; makes the disk image and the update archive |
+| `sign-update.sh` | a Linux job with the update key | signs the update archive, writes `latest.json`, `SHA256SUMS` and its signature |
+| `install-minisign.sh` | the same Linux job | gets minisign, pinned by SHA-256 |
+| `latest.py` | from `sign-update.sh` | writes `latest.json` |
+| `expected.py` | from all of them | holds the files to `values.json` |
+
+Files pass between jobs as one tar and its SHA-256, which goes by job output, not inside the
+artifact. Compile packs its app on a Mac with
+`COPYFILE_DISABLE=1 tar --no-xattrs -cf app.tar -C <folder> "<Name>.app"`, and its installers with
+`python3 -I scripts/release/expected.py pack <tar> <folder>`, which prints the SHA-256. Each
+script's opening comment has its arguments. The draft job unpacks the finished release with
+`expected.py release`.
+
+A job that holds a key downloads each artifact by ID into a new, empty folder under RUNNER_TEMP,
+never into the checkout, RUNNER_TEMP itself or minisign's folder, and passes the scripts the tar
+by name. Each app's `release_workflow` test holds its workflow to that.
+
+`values.json` has these keys, and any other is refused. `{version}` is the version in
+`cargo_toml`, and a tag being built must be that version's.
+
+| Key | Is |
+|---|---|
+| `name`, `repo` | the app's name (and its disk image's), and `owner/repository` on GitHub |
+| `cargo_toml` | the Cargo.toml with the version, from the repository's root |
+| `public_key_file` | the file with the app's update public key, as `PUBKEY: &str = "..."` in Rust or `"pubkey": "..."` in JSON |
+| `notes_file` or `notes_text` | the release notes `latest.json` carries |
+| `app`, `bundle_id`, `executable` | the bundle's folder name, identifier and main executable |
+| `helpers` | other executables in it, in signing order (`Contents/MacOS/...`) |
+| `files` | every file in it, except its signature. No links |
+| `archs` | what every executable is built for, as `lipo -archs` names them |
+| `dmg`, `archive`, `app_zip` | the names of the Mac files; `app_zip` may be left out |
+| `other_files` | the Windows and Linux files |
+| `platforms` | `latest.json`'s keys for the update archive |
+
+`crates/method-update/tests/release_scripts.rs` tests them. On a Mac that includes a whole
+rehearsal with an invented app and a throwaway key: `sign-mac.sh --rehearse` signs ad hoc, with
+no keychain and no notarizing, and method-update installs the result.

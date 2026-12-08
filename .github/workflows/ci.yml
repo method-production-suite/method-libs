@@ -45,6 +45,11 @@ jobs:
       - name: Clippy
         if: steps.crates.outputs.any == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: The pinned minisign, for the release scripts' tests
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/release/install-minisign.sh "$RUNNER_TEMP/minisign"
+          echo "METHOD_MINISIGN=$RUNNER_TEMP/minisign/minisign" >> "$GITHUB_ENV"
       - name: Test
         if: steps.crates.outputs.any == 'true'
         run: cargo test --workspace --locked
