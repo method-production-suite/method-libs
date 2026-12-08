@@ -95,9 +95,11 @@ artifact. Compile packs its app on a Mac with
 script's opening comment has its arguments. The draft job unpacks the finished release with
 `expected.py release`.
 
-A job that holds a key downloads each artifact by ID into a new, empty folder under RUNNER_TEMP,
-never into the checkout, RUNNER_TEMP itself or minisign's folder, and passes the scripts the tar
-by name. Each app's `release_workflow` test holds its workflow to that.
+A job that holds a key or can write to the repository downloads each artifact by ID into a new,
+empty folder under RUNNER_TEMP, never into the checkout, RUNNER_TEMP itself or minisign's folder,
+and passes the scripts the tar by name. Set `merge-multiple: true`, so that files land in that
+folder whatever an artifact is called. Each app's `release_workflow` test holds its workflow to
+that.
 
 `values.json` has these keys, and any other is refused. `{version}` is the version in
 `cargo_toml`, and a tag being built must be that version's.
