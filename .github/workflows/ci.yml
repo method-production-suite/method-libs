@@ -55,7 +55,7 @@ jobs:
         run: cargo test --workspace --locked
   cooldown:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    # Fails a change that adds crates published less than 14 days ago
+    # Fails a change that adds crates published less than 48 hours ago
     # (scripts/check-crate-ages.py, the suite's shared copy that every repo copies).
     runs-on: ubuntu-latest
     timeout-minutes: 30
